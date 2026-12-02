@@ -150,11 +150,9 @@ func serve(ctx context.Context, srv *v1.Server, p *panel) {
 		var ne net.Error
 		switch {
 		case err == nil:
-			for _, r := range p.handle(msgType, num, payload) {
-				if err := srv.SendAppPaddedGen(gen, r.kind, r.payload); err != nil {
-					log.Printf("answer: %v", err)
-					break
-				}
+			err := answer(srv, gen, p.handle(msgType, num, payload))
+			if err != nil && !errors.Is(err, v1.ErrSessionClosed) {
+				log.Printf("answer: %v", err)
 			}
 		case errors.Is(err, v1.ErrRejected), errors.Is(err, v1.ErrReplay):
 			// One bad frame; the session survives it.
@@ -170,4 +168,17 @@ func serve(ctx context.Context, srv *v1.Server, p *panel) {
 			time.Sleep(20 * time.Millisecond)
 		}
 	}
+}
+
+// answer sends rs, in order, in the session of generation gen: the one the
+// command came in. If another sender has taken over since, they go nowhere
+// (ErrSessionClosed): its session numbers its messages from 1 again, so an
+// answer sent there could pass for the answer to one of its own commands.
+func answer(srv *v1.Server, gen uint32, rs []response) error {
+	for _, r := range rs {
+		if err := srv.SendAppPaddedGen(gen, r.kind, r.payload); err != nil {
+			return err
+		}
+	}
+	return nil
 }
