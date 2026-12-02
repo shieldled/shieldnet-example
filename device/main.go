@@ -10,12 +10,14 @@ import (
 	"crypto/rand"
 	"errors"
 	"flag"
+	"fmt"
 	"log"
 	"net"
 	"net/http"
 	"net/netip"
 	"os"
 	"os/signal"
+	"syscall"
 	"time"
 
 	"github.com/shieldled/goshieldnet/sledclient"
@@ -31,7 +33,7 @@ func main() {
 	height := flag.Int("height", 72, "strips")
 	devHex := flag.String("device-id", demo.DefaultDeviceID, "device id, 16 hex characters")
 	keyFile := flag.String("key", demo.KDevFile, "file holding this device's k_dev (hex)")
-	sameHost := flag.Bool("same-host", false, "admit a sender on this machine (demo only: disables the protocol's own-address check)")
+	sameHost := flag.Bool("same-host-demo", false, "admit a sender on this machine (demo only: disables the protocol's own-address check)")
 	flag.Parse()
 
 	if err := run(*listen, *view, *width, *height, *devHex, *keyFile, *sameHost); err != nil {
@@ -58,8 +60,14 @@ func run(listen, view string, width, height int, devHex, keyFile string, sameHos
 			return err
 		}
 		listen = net.JoinHostPort(ip, demo.DefaultPort)
+	} else if err := checkListen(listen); err != nil {
+		return err
+	}
+	if sameHost {
+		log.Print("WARNING: -same-host-demo turns off the protocol's own-address check: for a demo on one machine only")
 	}
 	srv, pc, err := listenDevice(listen, kDev, id, sameHost)
+	clear(kDev) // the device holds its own copy
 	if err != nil {
 		return err
 	}
@@ -69,14 +77,12 @@ func run(listen, view string, width, height int, devHex, keyFile string, sameHos
 		return err
 	}
 
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	failed := make(chan error, 2)
-	go func() { failed <- http.Serve(ln, viewer(p)) }()
-	go func() {
-		srv.Serve()
-		failed <- errors.New("the UDP socket failed")
-	}()
+	failed := make(chan error, 1)
+	hs := &http.Server{Handler: viewer(p), ReadHeaderTimeout: 10 * time.Second}
+	go func() { failed <- hs.Serve(ln) }()
+	go srv.Serve() // returns only once srv is closed; it retries a failed read
 	go serve(ctx, srv, p)
 	log.Printf("device %s: %dx%d LEDs on %s", devHex, width, height, pc.LocalAddr())
 	log.Printf("open http://%s to see it", ln.Addr())
@@ -87,6 +93,19 @@ func run(listen, view string, width, height int, devHex, keyFile string, sameHos
 	case err := <-failed:
 		return err
 	}
+}
+
+// checkListen refuses a loopback address: ShieldNet refuses datagrams from
+// loopback, so no sender could reach the device there.
+func checkListen(addr string) error {
+	host, _, err := net.SplitHostPort(addr)
+	if err != nil {
+		return fmt.Errorf("-listen %s: %w", addr, err)
+	}
+	if ip := net.ParseIP(host); host == "localhost" || ip != nil && ip.IsLoopback() {
+		return fmt.Errorf("-listen %s: ShieldNet refuses loopback; use this host's LAN address", addr)
+	}
+	return nil
 }
 
 // listenDevice binds the device's UDP socket and builds the ShieldNet device on
@@ -121,6 +140,7 @@ func newServer(conn net.PacketConn, kDev, id []byte, sameHost bool) (*v1.Server,
 		local = sledclient.LocalPrefixes()
 	}
 	dev, err := v1.NewDeviceFromKDev(kDev, id, cookieSecret, epoch, local, uint64(time.Now().UnixMilli()))
+	clear(cookieSecret) // the device holds its own copy
 	if err != nil {
 		return nil, err
 	}

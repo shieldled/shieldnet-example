@@ -54,7 +54,6 @@ func newPanel(strips, leds int) (*panel, error) {
 
 // refresh signals the viewers. p.mu is held.
 func (p *panel) refresh() {
-	p.frames++
 	close(p.refreshed)
 	p.refreshed = make(chan struct{})
 }
@@ -86,6 +85,7 @@ func (p *panel) show(payload []byte) {
 	for i := 0; i < len(f.Pixels)/sled.PixelWireBPP; i++ {
 		copy(p.rgb[i*3:i*3+3], f.Pixels[i*sled.PixelWireBPP:])
 	}
+	p.frames++
 	p.refresh()
 }
 

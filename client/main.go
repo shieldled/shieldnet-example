@@ -15,6 +15,8 @@ import (
 	"net/netip"
 	"os"
 	"os/signal"
+	"path/filepath"
+	"syscall"
 	"time"
 
 	"github.com/shieldled/goshieldnet/sled"
@@ -27,11 +29,11 @@ import (
 const replyTimeout = 5 * time.Second
 
 func main() {
-	provision := flag.Bool("provision", false, "create the PSK and the k_dev of -device-id in "+demo.KeyDir+"/, then exit")
-	device := flag.String("device", "", "device address host:port (default with -same-host: this host's LAN address, port "+demo.DefaultPort+")")
+	provision := flag.Bool("provision", false, "create the PSK (-psk-file) and the k_dev of -device-id ("+demo.KDevFile+"), then exit")
+	device := flag.String("device", "", "device address host:port (default with -same-host-demo: this host's LAN address, port "+demo.DefaultPort+")")
 	devHex := flag.String("device-id", demo.DefaultDeviceID, "device id, 16 hex characters")
 	pskFile := flag.String("psk-file", demo.PSKFile, "file holding the PSK (hex)")
-	sameHost := flag.Bool("same-host", false, "drive a device on this machine (demo only: disables the protocol's own-address check)")
+	sameHost := flag.Bool("same-host-demo", false, "drive a device on this machine (demo only: disables the protocol's own-address check)")
 	video := flag.String("video", "", "file or URL to stream, decoded by ffmpeg (default: a built-in test pattern)")
 	loop := flag.Bool("loop", false, "repeat the -video file for ever")
 	fps := flag.Int("fps", 30, "frames per second")
@@ -49,14 +51,14 @@ func run(provision bool, device, devHex, pskFile string, sameHost bool, video st
 		return err
 	}
 	if provision {
-		return provisionKeys(id)
+		return provisionKeys(id, pskFile, demo.KDevFile)
 	}
 	if err := checkFPS(fps); err != nil {
 		return err
 	}
 	if device == "" {
 		if !sameHost {
-			return errors.New("-device is required (or -same-host, for a device on this machine)")
+			return errors.New("-device is required (or -same-host-demo, for a device on this machine)")
 		}
 		ip, err := demo.LANAddr()
 		if err != nil {
@@ -68,8 +70,12 @@ func run(provision bool, device, devHex, pskFile string, sameHost bool, video st
 	if err != nil {
 		return err
 	}
+	defer clear(psk)
+	if sameHost {
+		log.Print("WARNING: -same-host-demo turns off the protocol's own-address check: for a demo on one machine only")
+	}
 
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	if duration > 0 {
 		var cancel context.CancelFunc
@@ -84,27 +90,41 @@ func run(provision bool, device, devHex, pskFile string, sameHost bool, video st
 	log.Printf("connected to %s: %dx%d LEDs", device, s.geom.LEDs, s.geom.Strips)
 
 	src := startSource(ctx, video, loop, int(s.geom.LEDs), int(s.geom.Strips), fps)
-	if err := s.stream(ctx, src); err != nil {
+	err = s.stream(ctx, src)
+	if errors.Is(err, errStopped) {
+		log.Printf("%d frames sent, %d skipped; stopped while reconnecting", s.sent, s.skipped)
+		return nil
+	}
+	if err != nil {
 		return err
 	}
 	return s.report()
 }
 
 // provisionKeys creates the fleet PSK, which only senders hold, and derives the
-// one key the device gets.
-func provisionKeys(id []byte) error {
-	if err := os.MkdirAll(demo.KeyDir, 0o700); err != nil {
-		return err
+// one key the device gets. It writes both files or neither: a PSK and a k_dev
+// from different runs would not match.
+func provisionKeys(id []byte, pskFile, kdevFile string) error {
+	for _, f := range []string{pskFile, kdevFile} {
+		if _, err := os.Lstat(f); !errors.Is(err, os.ErrNotExist) {
+			return fmt.Errorf("%s already exists: provisioning never replaces a key (delete both files to start again)", f)
+		}
+		if err := os.MkdirAll(filepath.Dir(f), 0o700); err != nil {
+			return err
+		}
 	}
 	psk := make([]byte, 32)
 	rand.Read(psk)
-	if err := demo.SaveKey(demo.PSKFile, psk); err != nil {
+	defer clear(psk)
+	kDev := v1.DeriveKDev(psk, id)
+	defer clear(kDev)
+	if err := demo.SaveKey(pskFile, psk); err != nil {
 		return err
 	}
-	if err := demo.SaveKey(demo.KDevFile, v1.DeriveKDev(psk, id)); err != nil {
+	if err := demo.SaveKey(kdevFile, kDev); err != nil {
 		return err
 	}
-	log.Printf("wrote %s (sender only) and %s (copy it to the device)", demo.PSKFile, demo.KDevFile)
+	log.Printf("wrote %s (sender only) and %s (copy it to the device)", pskFile, kdevFile)
 	return nil
 }
 
@@ -234,13 +254,16 @@ func (s *sender) stream(ctx context.Context, src *source) error {
 	}
 }
 
+// errStopped reports that the sender was stopped before the device came back.
+var errStopped = errors.New("stopped while reconnecting")
+
 func (s *sender) reconnect(ctx context.Context) error {
 	was := s.geom
 	for {
 		// Wait first: an attempt right after a loss would only race the cause.
 		select {
 		case <-ctx.Done():
-			return nil
+			return errStopped
 		case <-time.After(time.Second):
 		}
 		err := s.connect()
