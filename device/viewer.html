@@ -1,0 +1,74 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ShieldNet virtual device</title>
+<style>
+  html, body { margin: 0; height: 100%; background: #111; color: #999; font: 14px system-ui, sans-serif; }
+  body { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 12px; }
+  canvas { background: #000; max-width: 96vw; max-height: 86vh; }
+</style>
+<canvas id="panel"></canvas>
+<div id="status">connecting</div>
+<script>
+const W = {{.Width}}, H = {{.Height}}, SIZE = W * H * 3;
+const S = Math.max(2, Math.min(16, Math.floor(1280 / W))); // canvas pixels per LED
+const canvas = document.getElementById("panel"), status = document.getElementById("status");
+canvas.width = W * S; canvas.height = H * S;
+const ctx = canvas.getContext("2d");
+
+// One pixel per LED, scaled up without smoothing, under a mask that leaves a
+// round hole for each LED.
+const small = document.createElement("canvas");
+small.width = W; small.height = H;
+const sctx = small.getContext("2d"), image = sctx.createImageData(W, H);
+image.data.fill(255);
+const cell = document.createElement("canvas");
+cell.width = cell.height = S;
+const cctx = cell.getContext("2d");
+cctx.fillStyle = "#000"; cctx.fillRect(0, 0, S, S);
+cctx.globalCompositeOperation = "destination-out";
+cctx.beginPath(); cctx.arc(S / 2, S / 2, S * 0.46, 0, 2 * Math.PI); cctx.fill();
+const mask = ctx.createPattern(cell, "repeat");
+
+function draw(rgb) {
+  for (let i = 0, o = 0; i < SIZE; i += 3, o += 4) {
+    image.data[o] = rgb[i]; image.data[o + 1] = rgb[i + 1]; image.data[o + 2] = rgb[i + 2];
+  }
+  sctx.putImageData(image, 0, 0);
+  ctx.imageSmoothingEnabled = false;
+  ctx.drawImage(small, 0, 0, canvas.width, canvas.height);
+  if (S >= 4) { ctx.fillStyle = mask; ctx.fillRect(0, 0, canvas.width, canvas.height); }
+}
+
+let shown = 0;
+setInterval(() => {
+  if (status.dataset.live) status.textContent = `${W} x ${H} LEDs, ${shown} fps`;
+  shown = 0;
+}, 1000);
+
+async function run() {
+  for (;;) {
+    try {
+      const reader = (await fetch("/stream")).body.getReader();
+      status.dataset.live = "1";
+      const frame = new Uint8Array(SIZE);
+      for (let have = 0;;) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        for (let at = 0; at < value.length;) {
+          const n = Math.min(SIZE - have, value.length - at);
+          frame.set(value.subarray(at, at + n), have);
+          have += n; at += n;
+          if (have === SIZE) { draw(frame); shown++; have = 0; }
+        }
+      }
+    } catch (e) {}
+    delete status.dataset.live;
+    status.textContent = "device stopped, reconnecting";
+    await new Promise(r => setTimeout(r, 1000));
+  }
+}
+run();
+</script>
+</html>
