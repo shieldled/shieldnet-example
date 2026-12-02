@@ -1,12 +1,12 @@
 # How it works
 
 ```
- client                                             device
- ┌───────────────────────────┐   ShieldNet / UDP   ┌────────────────────────┐
- │ source  →  sender          │ ─── PIXEL_FRAME ──► │ serve  →  panel        │
- │ pattern     v1.Client      │ ◄── ACK, STATUS ─── │ v1.Server   │          │
- │ or ffmpeg                  │                     │             ▼          │
- └───────────────────────────┘                     │  viewer (HTTP, :8765)  │
+ client                                              device
+┌────────────────────────────┐   ShieldNet / UDP   ┌────────────────────────┐
+│ source   →   sender        │ ─── PIXEL_FRAME ──► │ serve   →   panel      │
+│ pattern      v1.Client     │ ◄── ACK, STATUS ─── │ v1.Server     │        │
+│ or ffmpeg                  │                     │               ▼        │
+└────────────────────────────┘                     │ viewer (HTTP, :8765)   │
                                                    └────────────────────────┘
 ```
 
@@ -32,7 +32,9 @@ device does not give away the others. Changing `-device-id` needs a new
 5. At the end the sender asks for the status. Messages are delivered in order,
    so the count it reads back covers every frame sent before.
 
-A new sender takes over from the old one. The device logs each admission.
+The device answers each command in the session it came in
+(`SendAppPaddedGen`), so an answer never reaches a sender that took over in
+between. The device logs each admission.
 
 ## When things go wrong
 
@@ -40,19 +42,24 @@ A new sender takes over from the old one. The device logs each admission.
 | --- | --- |
 | The link is too slow | `ErrSendQueueFull`, after waiting up to 2 s for room: the sender skips that picture, and never queues a late one. Its source keeps only the newest picture |
 | A frame is damaged or refused | the device logs it and goes on |
-| The device restarts | the sender's send fails; it reconnects once a second and goes on, unless the panel's size changed |
+| The device restarts | the sender's frames go unanswered and are skipped. After about 10 s without an answer (`SESSION_DEAD_MS`) a send fails with `ErrSessionDead`; the sender then tries to reconnect once a second, and goes on unless the panel's size changed |
+| A second sender starts | it takes the panel over. To the first sender this looks like a device restart, so about 11 s later it reconnects and takes the panel back; the two keep swapping until one stops |
 | A frame is too large for the panel | counted as dropped in the status |
+| A frame is too large for the sender | `ErrPayloadTooLarge`: the sender stops, since every frame is as large |
 
 ## Sizes and tuning
 
 A frame is 4 bytes per LED on the wire (RGBW; this panel ignores the W) plus a
-28-byte header, and must fit the 256 KiB envelope (`envelope` in
-`device/panel.go`). That is at most 65,525 LEDs. Both ends use the same KCP
-tuning (`internal/demo/demo.go`); `SendQueueMax` bounds what is queued for a
-peer that stops acknowledging.
+28-byte header, and with the 16-byte authentication tag it must fit the 256 KiB
+envelope (`envelope` in `device/panel.go`): (262,144 - 28 - 16) / 4 = 65,525
+LEDs at most. Both ends use the same KCP tuning (`internal/demo/demo.go`);
+`SendQueueMax` bounds what is queued for a peer that stops acknowledging, and
+the largest message, with its 20-byte header, must fit it.
 
 ## The viewer
 
 `GET /stream` sends raw RGB pictures, one after another, and always the newest
 one, so a slow browser skips pictures. It is plain HTTP with no login, bound to
-127.0.0.1 by default: change `-view` only on a network you trust.
+127.0.0.1 by default: change `-view` only on a network you trust. It answers
+only requests addressed to an IP address or `localhost` (a web page cannot
+reach it through DNS rebinding), and at most eight streams at once.
