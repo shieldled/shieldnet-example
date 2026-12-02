@@ -2,6 +2,8 @@ module github.com/shieldled/shieldnet-example
 
 go 1.26.5
 
+toolchain go1.26.11
+
 require github.com/shieldled/goshieldnet v1.2.0
 
 require (
