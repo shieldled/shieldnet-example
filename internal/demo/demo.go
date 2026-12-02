@@ -26,7 +26,10 @@ const (
 
 	// SendQueueMax bounds what one end queues for a peer that stopped
 	// acknowledging. goshieldnet derives the effective send window from it.
-	SendQueueMax = 256 * 1024
+	// The largest message sent, with its 20-byte header, must fit it: 20 above
+	// the device's envelope (device/panel.go), so that a frame filling the
+	// envelope can be sent.
+	SendQueueMax = 256*1024 + 20
 )
 
 // Tuning is KCP sized for a pixel stream. Both ends must use the same values;

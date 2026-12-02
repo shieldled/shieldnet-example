@@ -132,7 +132,7 @@ func (s *sender) connect() error {
 	}
 	cli.Tuning = demo.Tuning
 	cli.SendQueueMax = demo.SendQueueMax
-	cli.MaxMsgPayload = demo.SendQueueMax
+	cli.MaxMsgPayload = demo.SendQueueMax // what it receives, and also caps what it sends
 	geom, err := admit(cli)
 	if err != nil {
 		cli.Close()
@@ -222,6 +222,9 @@ func (s *sender) stream(ctx context.Context, src *source) error {
 			// The link or the device is behind. Skip this picture: queueing it
 			// would only show it late.
 			s.skipped++
+		case errors.Is(err, v1.ErrPayloadTooLarge):
+			// Every frame is as large: a new session would not help.
+			return fmt.Errorf("a %d-byte frame is larger than this sender can send (SendQueueMax in internal/demo/demo.go): %w", len(payload), err)
 		default:
 			log.Printf("session lost: %v", err)
 			if err := s.reconnect(ctx); err != nil {
