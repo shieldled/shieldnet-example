@@ -59,13 +59,8 @@ func run(listen, view string, width, height int, devHex, keyFile string, sameHos
 		}
 		listen = net.JoinHostPort(ip, demo.DefaultPort)
 	}
-	pc, err := net.ListenPacket("udp", listen)
+	srv, pc, err := listenDevice(listen, kDev, id, sameHost)
 	if err != nil {
-		return err
-	}
-	srv, err := newServer(pc, kDev, id, sameHost)
-	if err != nil {
-		pc.Close()
 		return err
 	}
 	defer srv.Close()
@@ -92,6 +87,23 @@ func run(listen, view string, width, height int, devHex, keyFile string, sameHos
 	case err := <-failed:
 		return err
 	}
+}
+
+// listenDevice binds the device's UDP socket and builds the ShieldNet device on
+// it. The socket goes to goshieldnet as the *net.UDPConn it is: the library
+// hardens such a socket (on Linux, a spoofed ICMP cannot lower its path MTU)
+// and reads whether it is IPv6-only, so it must not be wrapped.
+func listenDevice(addr string, kDev, id []byte, sameHost bool) (*v1.Server, net.PacketConn, error) {
+	pc, err := net.ListenPacket("udp", addr)
+	if err != nil {
+		return nil, nil, err
+	}
+	srv, err := newServer(pc, kDev, id, sameHost)
+	if err != nil {
+		pc.Close()
+		return nil, nil, err
+	}
+	return srv, pc, nil
 }
 
 // newServer builds the ShieldNet device on conn. A device holds only its own
