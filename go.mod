@@ -4,7 +4,7 @@ go 1.26.5
 
 toolchain go1.26.11
 
-require github.com/shieldled/goshieldnet v1.2.0
+require github.com/shieldled/goshieldnet v1.3.0
 
 require (
 	github.com/emmansun/gmsm v0.45.3 // indirect
